@@ -2,7 +2,7 @@ from datetime import datetime as dt
 
 from rest_framework import serializers
 
-from .models import Reloj, CicloLectura, LogEntry, TareaProgramada
+from .models import Reloj, CicloLectura, LogEntry, TareaProgramada, NotificacionSms
 
 
 class RelojSerializer(serializers.ModelSerializer):
@@ -20,6 +20,7 @@ class RelojSerializer(serializers.ModelSerializer):
             "idadm",
             "es_lector",
             "activo",
+            "notificar_sms",
             "ultimo_ciclo",
             "ultimo_ciclo_display",
             "ultimo_ciclo_ok",
@@ -51,6 +52,43 @@ class RelojSerializer(serializers.ModelSerializer):
             local = timezone.localtime(obj.ultimo_ciclo_ok)
             return local.strftime("%d/%m/%Y %H:%M:%S")
         return None
+
+
+class NotificacionSmsSerializer(serializers.ModelSerializer):
+    timestamp_display = serializers.SerializerMethodField()
+    fichada_hora_display = serializers.SerializerMethodField()
+
+    class Meta:
+        model = NotificacionSms
+        fields = [
+            "id",
+            "ciclo_id",
+            "reloj_nombre",
+            "idper",
+            "nombre",
+            "telefono",
+            "tipo_fichada",
+            "mensaje",
+            "estado",
+            "detalle",
+            "timestamp",
+            "timestamp_display",
+            "fichada_hora",
+            "fichada_hora_display",
+            "intentos",
+            "mensaje_id",
+        ]
+
+    def get_timestamp_display(self, obj):
+        from django.utils import timezone
+        local = timezone.localtime(obj.timestamp)
+        return local.strftime("%d/%m/%Y %H:%M:%S")
+
+    def get_fichada_hora_display(self, obj):
+        if not obj.fichada_hora:
+            return None
+        from django.utils import timezone
+        return timezone.localtime(obj.fichada_hora).strftime("%d/%m/%Y %H:%M:%S")
 
 
 class LogEntrySerializer(serializers.ModelSerializer):

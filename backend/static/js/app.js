@@ -26,6 +26,7 @@ async function api(method, path, body) {
   if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(API + path, opts);
   const data = res.ok ? await res.json().catch(() => null) : null;
+  if (res.status === 403 && currentUser && path !== '/me/') verificarSesion();
   if (!res.ok) throw { status: res.status, data };
   return data;
 }
@@ -53,7 +54,13 @@ function badgeEstado(estado, activo) {
 }
 
 // ─── Autenticación ───────────────────────────────────────────────────────────
+// Roles: 'administrador' (vista completa) y 'recursos-humanos' (vista reducida)
 const _ADMIN_PAGES = ['relojes', 'logs', 'ciclos', 'programacion', 'limpieza'];
+const _ROL_LABELS = { 'administrador': 'Administrador', 'recursos-humanos': 'Recursos Humanos' };
+
+function esAdmin() {
+  return currentUser?.rol === 'administrador';
+}
 
 async function initAuth() {
   try {
@@ -65,29 +72,46 @@ async function initAuth() {
   applyAuthState();
 }
 
-function applyAuthState() {
-  const isAdmin = currentUser !== null;
+// Si una llamada devuelve 403 puede ser que la sesion haya expirado
+async function verificarSesion() {
+  try {
+    const data = await api('GET', '/me/');
+    if (data.authenticated) return;
+  } catch {}
+  currentUser = null;
+  applyAuthState();
+  toast('La sesión expiró, volvé a iniciar sesión', 'error');
+}
 
+function applyAuthState() {
+  const logueado = currentUser !== null;
+  document.body.classList.toggle('sin-sesion', !logueado);
+
+  if (estadoPollingTimer && !logueado) {
+    clearInterval(estadoPollingTimer);
+    estadoPollingTimer = null;
+  }
+  if (!logueado) {
+    mostrarLogin();
+    return;
+  }
+
+  const admin = esAdmin();
   document.querySelectorAll('nav a[data-admin-only]').forEach(el => {
-    el.style.display = isAdmin ? '' : 'none';
+    el.style.display = admin ? '' : 'none';
   });
 
   const btnLeer = document.getElementById('btn-leer-todos');
-  if (btnLeer) btnLeer.style.display = isAdmin ? '' : 'none';
+  if (btnLeer) btnLeer.style.display = admin ? '' : 'none';
 
-  document.getElementById('auth-guest').style.display = isAdmin ? 'none' : '';
-  document.getElementById('auth-user').style.display  = isAdmin ? '' : 'none';
-  if (isAdmin) {
-    document.getElementById('auth-username-label').textContent = currentUser.username;
-  }
+  document.getElementById('auth-username-label').textContent = currentUser.nombre || currentUser.username;
+  document.getElementById('auth-rol-label').textContent = _ROL_LABELS[currentUser.rol] || currentUser.rol;
 
+  smsTab = admin ? 'enviado' : 'agentes';
   navTo('dashboard');
 
-  if (isAdmin && !estadoPollingTimer) {
+  if (!estadoPollingTimer) {
     estadoPollingTimer = setInterval(fetchEstado, 5000);
-  } else if (!isAdmin && estadoPollingTimer) {
-    clearInterval(estadoPollingTimer);
-    estadoPollingTimer = null;
   }
 }
 
@@ -116,10 +140,10 @@ async function submitLogin() {
 
   try {
     const data = await api('POST', '/login/', { username, password });
-    currentUser = { authenticated: true, username: data.username };
+    currentUser = { authenticated: true, ...data };
     cerrarLogin();
     applyAuthState();
-    toast(`Bienvenido, ${data.username}`, 'ok');
+    toast(`Bienvenido, ${data.nombre || data.username}`, 'ok');
   } catch (e) {
     errorEl.textContent = e.data?.error || 'Error al iniciar sesión';
     errorEl.style.display = '';
@@ -135,7 +159,7 @@ async function cerrarSesion() {
 
 // ─── Navegacion ──────────────────────────────────────────────────────────────
 function navTo(page) {
-  if (!currentUser && _ADMIN_PAGES.includes(page)) page = 'fichadas';
+  if (!esAdmin() && _ADMIN_PAGES.includes(page)) page = 'dashboard';
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('nav a').forEach(a => a.classList.remove('active'));
   document.getElementById('page-' + page).classList.add('active');
@@ -145,6 +169,7 @@ function navTo(page) {
     relojes:       'Gestión de Relojes',
     logs:          'Logs de Lectura',
     ciclos:        'Ciclos de Lectura',
+    sms:           'Notificaciones SMS',
     registros:     'Registros en Reloj',
     fichadas:      'Fichadas guardadas',
     programacion:  'Programación',
@@ -155,6 +180,7 @@ function navTo(page) {
   if (page === 'relojes')       renderRelojesTable();
   if (page === 'logs')          renderLogsPage();
   if (page === 'ciclos')        renderCiclos();
+  if (page === 'sms')           renderSms();
   if (page === 'registros')     renderRegistros();
   if (page === 'fichadas')      renderFichadas();
   if (page === 'programacion')  renderProgramacion();
@@ -273,7 +299,7 @@ async function renderDashboard() {
           ? `<div class="rc-error">${r.ultimo_error}</div>`
           : ''
         }
-        ${currentUser ? `
+        ${esAdmin() ? `
         <div class="rc-actions">
           <button class="btn btn-ghost btn-sm" onclick="leerReloj(${r.id}, '${r.nombre}')"
             ${!r.activo || estado.en_progreso ? 'disabled' : ''}>
@@ -574,6 +600,287 @@ async function renderCiclos() {
       <td>${c.relojes_nombres?.join(', ') || '—'}</td>
     </tr>
   `).join('');
+}
+
+// ─── Notificaciones SMS ────────────────────────────────────────────────────────
+let _smsRelojesCargados = false;
+let smsTab = 'enviado'; // 'enviado' | 'pendiente' | 'omitido' | 'error' | 'agentes' | 'relojes'
+let smsPagina = 1;
+const _SMS_HISTORIAL = ['enviado', 'pendiente', 'omitido', 'error'];
+const _SMS_VACIO = {
+  enviado:   'No hay notificaciones SMS enviadas.',
+  pendiente: 'No hay notificaciones SMS pendientes de envío.',
+  omitido:   'No hay notificaciones SMS omitidas.',
+  error:     'No hay notificaciones SMS fallidas.',
+};
+
+function switchSmsTab(tab) {
+  smsTab = tab;
+  smsPagina = 1;
+  renderSms();
+}
+
+function irPaginaSms(pagina) {
+  smsPagina = pagina;
+  renderSms();
+}
+
+// Al cambiar un filtro se vuelve a la primera pagina
+function buscarSms() {
+  smsPagina = 1;
+  renderSms();
+}
+
+async function renderSms() {
+  if (!_smsRelojesCargados) {
+    _smsRelojesCargados = true;
+    api('GET', '/relojes/').then(data => {
+      const lista = data.results || data;
+      const sel = document.getElementById('sms-reloj-select');
+      const current = sel.value;
+      sel.innerHTML = '<option value="">— Todos —</option>' +
+        lista.map(r => `<option value="${escHtml(r.nombre)}">${escHtml(r.nombre)}</option>`).join('');
+      if (current) sel.value = current;
+    }).catch(() => {});
+  }
+
+  // RRHH solo gestiona agentes; el historial de envios y los relojes son de administrador
+  const admin = esAdmin();
+  if (!admin) smsTab = 'agentes';
+  document.querySelectorAll('[data-sms-historial]').forEach(b => { b.style.display = admin ? '' : 'none'; });
+  document.getElementById('sms-tab-relojes').style.display = admin ? '' : 'none';
+
+  for (const tab of [..._SMS_HISTORIAL, 'agentes', 'relojes']) {
+    document.getElementById('sms-tab-' + tab).className = 'btn btn-sm ' + (smsTab === tab ? 'btn-primary' : 'btn-ghost');
+  }
+
+  const esAgentes = smsTab === 'agentes';
+  const esRelojes = smsTab === 'relojes';
+  const esHistorial = !esAgentes && !esRelojes;
+  document.getElementById('sms-filtros-historial').style.display = esHistorial ? 'flex' : 'none';
+  document.getElementById('sms-tabla-historial').style.display   = esHistorial ? '' : 'none';
+  document.getElementById('sms-filtros-agentes').style.display   = esAgentes ? 'flex' : 'none';
+  document.getElementById('sms-tabla-agentes').style.display     = esAgentes ? '' : 'none';
+  document.getElementById('sms-tabla-relojes').style.display     = esRelojes ? '' : 'none';
+  if (esAgentes) return renderSmsAgentes();
+  if (esRelojes) return renderSmsRelojes();
+
+  document.getElementById('sms-th-detalle').textContent =
+    smsTab === 'error' ? 'Motivo del error' : smsTab === 'omitido' ? 'Motivo' : 'Detalle';
+
+  const reloj  = document.getElementById('sms-reloj-select').value;
+  const legajo = document.getElementById('sms-legajo').value.trim();
+  const nombre = document.getElementById('sms-nombre').value.trim();
+  const fecha  = document.getElementById('sms-fecha').value;
+  const base = new URLSearchParams();
+  if (reloj)  base.set('reloj', reloj);
+  if (legajo) base.set('legajo', legajo);
+  if (nombre) base.set('nombre', nombre);
+  if (fecha)  base.set('fecha', fecha);
+
+  const params = new URLSearchParams(base);
+  params.set('estado', smsTab);
+  params.set('page', smsPagina);
+
+  const tbody = document.getElementById('sms-tbody');
+  const paginado = document.getElementById('sms-paginado');
+
+  const [resumen, data] = await Promise.all([
+    api('GET', `/notificaciones-sms/resumen/?${base}`).catch(() => null),
+    api('GET', `/notificaciones-sms/?${params}`).catch(e => ({ error: e })),
+  ]);
+
+  for (const tab of _SMS_HISTORIAL) {
+    document.getElementById('sms-count-' + tab).textContent = resumen ? `(${resumen[tab] ?? 0})` : '';
+  }
+
+  // Pagina fuera de rango (ej. se procesaron pendientes): volver a la primera
+  if (data.error?.status === 404 && smsPagina > 1) {
+    smsPagina = 1;
+    return renderSms();
+  }
+  if (data.error) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--danger);padding:30px">Error al cargar las notificaciones</td></tr>`;
+    paginado.innerHTML = '';
+    return;
+  }
+
+  const lista = data.results || [];
+  if (!lista.length) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:30px">${_SMS_VACIO[smsTab]}</td></tr>`;
+    paginado.innerHTML = '';
+    return;
+  }
+
+  tbody.innerHTML = lista.map(n => {
+    let detalle = n.detalle || '—';
+    if (smsTab === 'pendiente' && n.intentos) detalle = `${n.intentos} intento(s). Último error: ${detalle}`;
+    const fichada = n.fichada_hora_display ? `title="Fichada: ${escHtml(n.fichada_hora_display)}"` : '';
+    return `
+    <tr>
+      <td ${fichada}>${escHtml(n.timestamp_display)}</td>
+      <td>${escHtml(n.reloj_nombre || '—')}</td>
+      <td>${escHtml((n.idper || '').replace(/^0+/, '') || '—')}</td>
+      <td>${escHtml(n.nombre || '—')}</td>
+      <td>${escHtml(n.telefono || '—')}</td>
+      <td>${escHtml(n.tipo_fichada || '—')}</td>
+      <td>${escHtml(detalle)}</td>
+    </tr>`;
+  }).join('');
+
+  const total = data.count ?? lista.length;
+  const porPagina = 50;
+  const paginas = Math.max(1, Math.ceil(total / porPagina));
+  const desde = (smsPagina - 1) * porPagina + 1;
+  const hasta = desde + lista.length - 1;
+  paginado.innerHTML = `
+    <span>Mostrando ${desde}–${hasta} de ${total}</span>
+    <button class="btn btn-ghost btn-sm" ${data.previous ? '' : 'disabled'} onclick="irPaginaSms(${smsPagina - 1})">‹ Anterior</button>
+    <span>Página ${smsPagina} de ${paginas}</span>
+    <button class="btn btn-ghost btn-sm" ${data.next ? '' : 'disabled'} onclick="irPaginaSms(${smsPagina + 1})">Siguiente ›</button>`;
+}
+
+function limpiarFiltrosSms() {
+  document.getElementById('sms-legajo').value = '';
+  document.getElementById('sms-nombre').value = '';
+  document.getElementById('sms-fecha').value  = '';
+  buscarSms();
+}
+
+// Agentes activos y habilitacion de SMS (persons_data.notif_cel)
+let smsAgentes = [];
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function renderSmsAgentes() {
+  const tbody = document.getElementById('sms-ag-tbody');
+  try {
+    smsAgentes = await api('GET', '/agentes-sms/');
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--danger);padding:30px">
+      ${escHtml(e.data?.error || 'Error al cargar los agentes')}</td></tr>`;
+    return;
+  }
+  filtrarSmsAgentes();
+}
+
+function filtrarSmsAgentes() {
+  const q      = document.getElementById('sms-ag-buscar').value.trim().toLowerCase();
+  const estado = document.getElementById('sms-ag-estado').value;
+  const qNum   = q.replace(/^0+/, '');
+
+  const lista = smsAgentes.filter(a => {
+    if (estado === 'si' && !a.notif_cel) return false;
+    if (estado === 'no' &&  a.notif_cel) return false;
+    if (!q) return true;
+    return (qNum && a.idper.replace(/^0+/, '').includes(qNum))
+        || a.nombre.toLowerCase().includes(q)
+        || a.celular.toLowerCase().includes(q);
+  });
+
+  const habilitados = smsAgentes.filter(a => a.notif_cel).length;
+  document.getElementById('sms-count-agentes').textContent = `(${habilitados}/${smsAgentes.length})`;
+
+  const tbody = document.getElementById('sms-ag-tbody');
+  if (!lista.length) {
+    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:30px">No hay agentes que coincidan.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = lista.map(a => {
+    let enviaA;
+    if (!a.tiene_datos)               enviaA = '<span class="badge badge-pendiente">Sin datos personales</span>';
+    else if (!a.celular)              enviaA = '<span class="badge badge-error">Sin celular</span>';
+    else if (!a.celular_normalizado)  enviaA = `<span class="badge badge-error" title="Cargado: ${escHtml(a.celular)}">Celular no válido</span>`;
+    else                              enviaA = escHtml(a.celular_normalizado);
+
+    const titulo = a.tiene_datos ? '' : 'title="El agente no tiene fila en persons_data; cargar sus datos en el sistema de personal"';
+    return `
+      <tr>
+        <td>${escHtml(a.idper.replace(/^0+/, '') || a.idper)}</td>
+        <td>${escHtml(a.nombre)}</td>
+        <td>${enviaA}</td>
+        <td style="text-align:center" ${titulo}>
+          <label class="toggle">
+            <input type="checkbox" ${a.notif_cel ? 'checked' : ''} ${a.tiene_datos ? '' : 'disabled'}
+              onchange="toggleNotifSms('${escHtml(a.idper)}', this)">
+            <span class="toggle-slider"></span>
+          </label>
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+async function toggleNotifSms(idper, checkbox) {
+  const valor = checkbox.checked;
+  checkbox.disabled = true;
+  try {
+    const actualizado = await api('PATCH', `/agentes-sms/${encodeURIComponent(idper)}/`, { notif_cel: valor });
+    const i = smsAgentes.findIndex(a => a.idper === idper);
+    if (i >= 0) smsAgentes[i] = actualizado;
+    toast(`${actualizado.nombre}: SMS ${valor ? 'habilitado' : 'deshabilitado'}`, 'ok');
+    if (valor && !actualizado.celular_normalizado) {
+      toast('Atención: el agente no tiene un celular válido, no le llegarán SMS', 'error');
+    }
+    filtrarSmsAgentes();
+  } catch (e) {
+    checkbox.checked = !valor;
+    checkbox.disabled = false;
+    toast(e.data?.error || 'No se pudo actualizar la notificación', 'error');
+  }
+}
+
+// Relojes desde los que se notifica por SMS (Reloj.notificar_sms)
+async function renderSmsRelojes() {
+  const tbody = document.getElementById('sms-rel-tbody');
+  let relojes;
+  try {
+    const data = await api('GET', '/relojes/');
+    relojes = data.results || data;
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--danger);padding:30px">
+      ${escHtml(e.data?.error || 'Error al cargar los relojes')}</td></tr>`;
+    return;
+  }
+
+  const habilitados = relojes.filter(r => r.notificar_sms).length;
+  document.getElementById('sms-count-relojes').textContent = `(${habilitados}/${relojes.length})`;
+
+  if (!relojes.length) {
+    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:30px">No hay relojes cargados.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = relojes.map(r => `
+    <tr>
+      <td>${escHtml(r.nombre)}</td>
+      <td>${escHtml(r.ip)}:${escHtml(r.puerto)}</td>
+      <td>${r.activo ? '<span class="badge badge-ok">Activo</span>' : '<span class="badge badge-inactivo">Inactivo</span>'}</td>
+      <td style="text-align:center">
+        <label class="toggle">
+          <input type="checkbox" ${r.notificar_sms ? 'checked' : ''}
+            onchange="toggleSmsReloj(${r.id}, this)">
+          <span class="toggle-slider"></span>
+        </label>
+      </td>
+    </tr>
+  `).join('');
+}
+
+async function toggleSmsReloj(id, checkbox) {
+  const valor = checkbox.checked;
+  checkbox.disabled = true;
+  try {
+    const r = await api('POST', `/relojes/${id}/notificar-sms/`, { notificar_sms: valor });
+    toast(`${r.nombre}: SMS ${valor ? 'habilitado' : 'deshabilitado'}`, 'ok');
+    renderSmsRelojes();
+  } catch (e) {
+    checkbox.checked = !valor;
+    checkbox.disabled = false;
+    toast(e.data?.error || 'No se pudo actualizar el reloj', 'error');
+  }
 }
 
 // ─── Registros en reloj ───────────────────────────────────────────────────────

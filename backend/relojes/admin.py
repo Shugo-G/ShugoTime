@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Reloj, CicloLectura, LogEntry
+from .models import Reloj, CicloLectura, LogEntry, NotificacionSms
 
 
 @admin.register(Reloj)
@@ -20,3 +20,10 @@ class LogEntryAdmin(admin.ModelAdmin):
     list_display = ["timestamp", "reloj_nombre", "operacion", "detalle", "advertencia"]
     list_filter = ["advertencia", "reloj_nombre"]
     search_fields = ["reloj_nombre", "operacion", "detalle"]
+
+
+@admin.register(NotificacionSms)
+class NotificacionSmsAdmin(admin.ModelAdmin):
+    list_display = ["timestamp", "reloj_nombre", "idper", "nombre", "telefono", "tipo_fichada", "estado"]
+    list_filter = ["estado", "reloj_nombre"]
+    search_fields = ["idper", "nombre", "telefono", "detalle"]

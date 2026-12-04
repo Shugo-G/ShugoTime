@@ -8,3 +8,4 @@ apscheduler>=3.10,<4.0
 gunicorn>=21.2
 whitenoise>=6.6
 requests>=2.31
+bcrypt>=4.0

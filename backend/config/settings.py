@@ -75,6 +75,31 @@ FICHADAS_DB = {
 # Directorio donde se guardan los archivos de fichadas (backup txt)
 FICHADAS_DIR = Path(os.environ.get("FICHADAS_DIR", str(BASE_DIR / "fichadas")))
 
+# Auditoria de acciones de usuarios (por defecto junto a la base SQLite, en data/)
+AUDITORIA_LOG = Path(os.environ.get(
+    "AUDITORIA_LOG", str(Path(DATABASES["default"]["NAME"]).parent / "auditoria.log")
+))
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "auditoria": {"format": "%(asctime)s | %(message)s", "datefmt": "%Y-%m-%d %H:%M:%S"},
+    },
+    "handlers": {
+        "auditoria": {
+            "class": "logging.FileHandler",
+            "filename": str(AUDITORIA_LOG),
+            "formatter": "auditoria",
+            "encoding": "utf-8",
+            "delay": True,  # no crear el archivo hasta la primera accion (ej. en collectstatic)
+        },
+    },
+    "loggers": {
+        "auditoria": {"handlers": ["auditoria"], "level": "INFO", "propagate": False},
+    },
+}
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
@@ -101,8 +126,9 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework.authentication.SessionAuthentication",
     ],
+    # Por defecto solo administradores; las vistas de RRHH y las publicas lo sobreescriben
     "DEFAULT_PERMISSION_CLASSES": [
-        "rest_framework.permissions.AllowAny",
+        "relojes.permissions.EsAdministrador",
     ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 100,
@@ -110,6 +136,21 @@ REST_FRAMEWORK = {
 
 CORS_ALLOW_ALL_ORIGINS = True
 
-# Wasapi (notificaciones WhatsApp)
+# Login contra los usuarios del sistema de personal (roles administrador y
+# recursos-humanos); los usuarios locales de Django quedan como acceso de emergencia.
+AUTHENTICATION_BACKENDS = [
+    "relojes.auth.PersonalBackend",
+    "django.contrib.auth.backends.ModelBackend",
+]
+
+# Wasapi (notificaciones WhatsApp) -- desconectado, se usa httpSMS en su lugar
 WASAPI_API_KEY = os.environ.get("WASAPI_API_KEY", "")
 WASAPI_FROM_ID = os.environ.get("WASAPI_FROM_ID", "")  # ID de línea; si vacío se auto-descubre
+
+# httpSMS (notificaciones SMS al registrar fichadas)
+HTTPSMS_API_KEY = os.environ.get("HTTPSMS_API_KEY", "")
+HTTPSMS_FROM = os.environ.get("HTTPSMS_FROM", "")
+
+# Cola de SMS (relojes/sms_cola.py)
+SMS_COLA_INTERVALO_SEG = int(os.environ.get("SMS_COLA_INTERVALO_SEG", "30"))     # cada cuanto se procesa
+SMS_MAX_INTENTOS = int(os.environ.get("SMS_MAX_INTENTOS", "5"))                  # ante errores de red / 5xx

@@ -113,6 +113,16 @@ nav a .icon { font-size: 16px; width: 20px; text-align: center; }
   white-space: nowrap;
 }
 
+.auth-rol {
+  font-size: 11px;
+  color: var(--muted);
+  margin: -4px 0 8px;
+}
+
+/* Sin sesion solo se muestra el modal de login */
+body.sin-sesion #sidebar,
+body.sin-sesion #main { visibility: hidden; }
+
 .btn-logout {
   width: 100%;
   padding: 5px 10px;
@@ -497,6 +507,8 @@ td.mono { font-family: var(--font-mono); font-size: 12px; }
 }
 .toggle input:checked + .toggle-slider { background: var(--primary); }
 .toggle input:checked + .toggle-slider::before { transform: translateX(18px); }
+.toggle input:disabled + .toggle-slider { opacity: .35; cursor: not-allowed; }
+.toggle { display: inline-block; vertical-align: middle; }
 
 /* === Misc === */
 .section-title {
@@ -598,3 +610,7 @@ td.mono { font-family: var(--font-mono); font-size: 12px; }
 .ciclo-banner .cb-left { display: flex; align-items: center; gap: 12px; }
 .ciclo-banner .cb-text { font-size: 13px; }
 .ciclo-banner .cb-sub  { font-size: 11px; color: var(--text-dim); }
+
+/* Paginado de tablas */
+.paginado { display: flex; gap: 10px; align-items: center; justify-content: flex-end; padding: 10px 12px; font-size: 13px; color: var(--text-dim); }
+.paginado:empty { display: none; }

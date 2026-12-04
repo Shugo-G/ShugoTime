@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ShugoTime</title>
   {% load static %}
-  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=4">
+  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=11">
 </head>
 <body>
 
@@ -28,6 +28,9 @@
     <a data-page="ciclos" data-admin-only>
       <span class="icon">⟳</span> Ciclos
     </a>
+    <a data-page="sms">
+      <span class="icon">✉</span> Notificaciones SMS
+    </a>
     <a data-page="registros">
       <span class="icon">⊡</span> Registros
     </a>
@@ -43,11 +46,9 @@
   </nav>
   <div class="sidebar-footer">
     <div class="sidebar-org">DPOSS (Obras Sanitarias)</div>
-    <div id="auth-guest" style="display:none;margin-top:10px">
-      <button class="btn-login" onclick="mostrarLogin()">⚿ Iniciar sesión</button>
-    </div>
-    <div id="auth-user" style="display:none;margin-top:10px">
+    <div id="auth-user" style="margin-top:10px">
       <div class="auth-username" id="auth-username-label"></div>
+      <div class="auth-rol" id="auth-rol-label"></div>
       <button class="btn-logout" onclick="cerrarSesion()">Cerrar sesión</button>
     </div>
   </div>
@@ -205,6 +206,140 @@
             <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:30px">Cargando...</td></tr>
           </tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- ── Notificaciones SMS ── -->
+    <div id="page-sms" class="page">
+      <div class="section-header">
+        <div class="section-title" style="margin:0">Notificaciones SMS</div>
+        <button class="btn btn-ghost btn-sm" onclick="renderSms()">↺ Refrescar</button>
+      </div>
+
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0 16px">
+        <div style="display:flex;gap:8px">
+          <button id="sms-tab-enviado" class="btn btn-sm" data-sms-historial onclick="switchSmsTab('enviado')">
+            Enviados <span id="sms-count-enviado"></span>
+          </button>
+          <button id="sms-tab-pendiente" class="btn btn-sm" data-sms-historial onclick="switchSmsTab('pendiente')">
+            Pendientes <span id="sms-count-pendiente"></span>
+          </button>
+          <button id="sms-tab-omitido" class="btn btn-sm" data-sms-historial onclick="switchSmsTab('omitido')">
+            Omitidos <span id="sms-count-omitido"></span>
+          </button>
+          <button id="sms-tab-error" class="btn btn-sm" data-sms-historial onclick="switchSmsTab('error')">
+            Fallidos <span id="sms-count-error"></span>
+          </button>
+          <button id="sms-tab-agentes" class="btn btn-sm" onclick="switchSmsTab('agentes')">
+            Agentes <span id="sms-count-agentes"></span>
+          </button>
+          <button id="sms-tab-relojes" class="btn btn-sm" onclick="switchSmsTab('relojes')">
+            Relojes <span id="sms-count-relojes"></span>
+          </button>
+        </div>
+        <div id="sms-filtros-agentes" style="display:none;gap:10px;align-items:center;flex-wrap:wrap;margin-left:auto">
+          <div style="display:flex;gap:6px;align-items:center">
+            <label style="font-size:12px;color:var(--text-dim)">Buscar:</label>
+            <input type="text" id="sms-ag-buscar" placeholder="Legajo, nombre o celular"
+              oninput="filtrarSmsAgentes()"
+              style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:5px 10px;font-size:13px;width:200px">
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <label style="font-size:12px;color:var(--text-dim)">Mostrar:</label>
+            <select id="sms-ag-estado" onchange="filtrarSmsAgentes()"
+              style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:5px 10px;font-size:13px">
+              <option value="">— Todos —</option>
+              <option value="si">Habilitados</option>
+              <option value="no">No habilitados</option>
+            </select>
+          </div>
+        </div>
+        <div id="sms-filtros-historial" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-left:auto">
+          <div style="display:flex;gap:6px;align-items:center">
+            <label style="font-size:12px;color:var(--text-dim)">Reloj:</label>
+            <select id="sms-reloj-select" onchange="buscarSms()"
+              style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:5px 10px;font-size:13px">
+              <option value="">— Todos —</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <label style="font-size:12px;color:var(--text-dim)">Legajo:</label>
+            <input type="text" id="sms-legajo" placeholder="Ej: 1 ó 137"
+              onkeydown="if(event.key==='Enter')buscarSms()"
+              style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:5px 10px;font-size:13px;width:100px">
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <label style="font-size:12px;color:var(--text-dim)">Nombre:</label>
+            <input type="text" id="sms-nombre" placeholder="Nombre o apellido"
+              onkeydown="if(event.key==='Enter')buscarSms()"
+              style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:5px 10px;font-size:13px;width:150px">
+          </div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <label style="font-size:12px;color:var(--text-dim)">Fecha:</label>
+            <input type="date" id="sms-fecha" onchange="buscarSms()"
+              style="background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:5px 10px;font-size:13px">
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="buscarSms()">Buscar</button>
+          <button class="btn btn-ghost btn-sm" onclick="limpiarFiltrosSms()">Limpiar</button>
+        </div>
+      </div>
+
+      <div class="table-wrap" id="sms-tabla-historial">
+        <table>
+          <thead>
+            <tr>
+              <th>Fecha/Hora</th>
+              <th>Reloj</th>
+              <th>Legajo</th>
+              <th>Nombre</th>
+              <th>Teléfono</th>
+              <th>Tipo</th>
+              <th id="sms-th-detalle">Detalle</th>
+            </tr>
+          </thead>
+          <tbody id="sms-tbody">
+            <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:30px">Cargando...</td></tr>
+          </tbody>
+        </table>
+        <div id="sms-paginado" class="paginado"></div>
+      </div>
+
+      <div class="table-wrap" id="sms-tabla-agentes" style="display:none">
+        <table>
+          <thead>
+            <tr>
+              <th>Legajo</th>
+              <th>Apellido y nombre</th>
+              <th>Envía a</th>
+              <th style="text-align:center">Recibe SMS</th>
+            </tr>
+          </thead>
+          <tbody id="sms-ag-tbody">
+            <tr><td colspan="4" style="text-align:center;color:var(--muted);padding:30px">Cargando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="sms-tabla-relojes" style="display:none">
+        <p style="font-size:13px;color:var(--text-dim);margin:0 0 12px">
+          Solo se envían SMS a los agentes que fichan en los relojes habilitados.
+          Las fichadas de los relojes deshabilitados se registran igual, pero sin notificación.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Reloj</th>
+                <th>IP</th>
+                <th>Estado</th>
+                <th style="text-align:center">Envía SMS</th>
+              </tr>
+            </thead>
+            <tbody id="sms-rel-tbody">
+              <tr><td colspan="4" style="text-align:center;color:var(--muted);padding:30px">Cargando...</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
 
@@ -488,8 +623,7 @@
 <div class="overlay" id="modal-login">
   <div class="modal" style="width:340px">
     <div class="modal-header">
-      <h2>Iniciar sesión</h2>
-      <button class="modal-close" onclick="cerrarLogin()">×</button>
+      <h2>ShugoTime · Iniciar sesión</h2>
     </div>
     <div class="modal-body">
       <div class="field">
@@ -505,7 +639,6 @@
       <p id="login-error" style="color:var(--danger);font-size:12px;margin:0;display:none"></p>
     </div>
     <div class="modal-footer">
-      <button class="btn btn-ghost" onclick="cerrarLogin()">Cancelar</button>
       <button class="btn btn-primary" onclick="submitLogin()">Ingresar</button>
     </div>
   </div>
@@ -538,6 +671,6 @@
 <div class="toast-container" id="toast-container"></div>
 
 {% csrf_token %}
-<script src="{% static 'js/app.js' %}?v=4"></script>
+<script src="{% static 'js/app.js' %}?v=11"></script>
 </body>
 </html>

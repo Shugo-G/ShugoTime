@@ -5,6 +5,7 @@ Adaptado de leer_relojes.py para funcionar con modelos Django y
 registrar logs en la base de datos en lugar de imprimir en consola.
 """
 import os
+import re
 import threading
 from datetime import datetime
 
@@ -14,6 +15,9 @@ from django.conf import settings
 from django.utils import timezone
 
 from zk import ZK
+
+from . import sms_cola
+
 
 # Mapeo de tipo de fichada ZK -> idtctrlper de base de datos
 PUNCH_MAP = {
@@ -198,8 +202,100 @@ def _notificar_fichadas(notif_data, ciclo, nombre_reloj):
     _log(ciclo, nombre_reloj, "WhatsApp", f"Resultado: {enviados} enviados, {errores} errores")
 
 
-def _insertar_fichadas(attendances, idadm, ip_reloj, ciclo, nombre):
-    """Inserta las fichadas en la base de datos de personal via psycopg2."""
+# Area de telefono a usar cuando el numero cargado no trae codigo de area
+# (la gran mayoria del personal es de Ushuaia).
+_DEFAULT_AREA_CODE = "2901"
+
+_SEPARADORES_MULTIPLES = re.compile(r"[/,;\n]|\by\b|\bo\b", re.IGNORECASE)
+_NO_DIGITO = re.compile(r"\D")
+_GRUPOS = re.compile(r"[\s\-\(\)\.]+")
+
+
+def normalizar_telefono(raw):
+    """
+    Normaliza un numero de celular argentino (cargado en persons_data.celular
+    con formatos muy inconsistentes) a E.164 (+549...) para httpSMS.
+
+    Si la celda tiene mas de un numero (separados por '/', ',', ';', etc.)
+    se queda solo con el primero.
+
+    Devuelve el numero normalizado, o None si no se puede interpretar con
+    confianza (en ese caso se omite la notificacion en vez de arriesgar un
+    numero mal armado).
+    """
+    if not raw:
+        return None
+    raw = str(raw).strip()
+    if not raw:
+        return None
+
+    primero = _SEPARADORES_MULTIPLES.split(raw)[0].strip()
+    if not primero:
+        return None
+
+    # Ya viene en formato internacional: "+54 9 2901 60-4590"
+    if primero.startswith("+54"):
+        resto = _NO_DIGITO.sub("", primero)[2:]
+        if not resto:
+            return None
+        if not resto.startswith("9"):
+            resto = "9" + resto
+        return f"+54{resto}"
+
+    # Grupos separados por espacios/guiones/parentesis/puntos: permiten
+    # distinguir codigo de area de numero local cuando el formato original
+    # ya los separa (ej "351-2515481", "(2901) 15 - 491354.", "15-506795").
+    grupos = [g for g in _GRUPOS.split(primero) if g]
+    grupos_digitos = [_NO_DIGITO.sub("", g) for g in grupos]
+    grupos_digitos = [g for g in grupos_digitos if g]
+
+    area = local = None
+
+    if len(grupos_digitos) >= 2:
+        primer_grupo = grupos_digitos[0]
+        if primer_grupo.startswith("0") and len(primer_grupo) > 1:
+            primer_grupo = primer_grupo[1:]
+
+        if primer_grupo == "15":
+            # marca de celular sin codigo de area explicito
+            area = _DEFAULT_AREA_CODE
+            local = "".join(grupos_digitos[1:])
+        elif grupos_digitos[1] == "15":
+            # codigo de area + marca de celular + numero local
+            area = primer_grupo
+            local = "".join(grupos_digitos[2:])
+        elif len(primer_grupo) in (2, 3, 4) and len("".join(grupos_digitos[1:])) in (6, 7, 8):
+            area = primer_grupo
+            local = "".join(grupos_digitos[1:])
+
+    if area and local:
+        return f"+549{area}{local}"
+
+    # Un unico bloque de digitos, sin separadores utiles
+    digitos = _NO_DIGITO.sub("", primero)
+    if not digitos:
+        return None
+
+    if digitos.startswith("15") and len(digitos) in (8, 9):
+        return f"+549{_DEFAULT_AREA_CODE}{digitos[2:]}"
+
+    if digitos.startswith(_DEFAULT_AREA_CODE) and len(digitos) == 10:
+        return f"+549{digitos}"
+
+    if len(digitos) in (6, 7):
+        return f"+549{_DEFAULT_AREA_CODE}{digitos}"
+
+    # Codigo de area de otra provincia sin separadores (ej "2644867351"):
+    # no hay forma confiable de saber donde corta sin un mal formato -> se omite.
+    return None
+
+
+def _insertar_fichadas(attendances, idadm, ip_reloj, ciclo, nombre, notificar_sms=True):
+    """Inserta las fichadas en la base de datos de personal via psycopg2.
+
+    notificar_sms: si es False (reloj sin notificaciones habilitadas) no se
+    envian SMS ni se registra NotificacionSms por estas fichadas.
+    """
     SQL = """
         INSERT INTO public.ingresopersonal (idper, hora, idadm, idtctrlper, ip)
         VALUES (%s, %s, %s, %s, %s)
@@ -231,7 +327,12 @@ def _insertar_fichadas(attendances, idadm, ip_reloj, ciclo, nombre):
     finally:
         conn.close()
 
-    # Notificaciones WhatsApp en hilo separado para no bloquear el ciclo
+    if not notificar_sms:
+        _log(ciclo, nombre, "SMS", "Notificaciones SMS deshabilitadas para este reloj, no se envian")
+        return
+
+    # Notificaciones SMS: se encolan como "pendientes" (solo SQLite, no bloquea
+    # el ciclo) y las envia el trabajo periodico de sms_cola.
     notif_data = [
         (
             str(a.user_id).zfill(COL_IDPER),
@@ -240,7 +341,12 @@ def _insertar_fichadas(attendances, idadm, ip_reloj, ciclo, nombre):
         )
         for a in attendances
     ]
-    threading.Thread(target=_notificar_fichadas, args=(notif_data, ciclo, nombre), daemon=True).start()
+    try:
+        encoladas = sms_cola.encolar(notif_data, ciclo, nombre)
+        _log(ciclo, nombre, "SMS", f"{encoladas} notificaciones SMS encoladas")
+        sms_cola.disparar()
+    except Exception as e:
+        _log(ciclo, nombre, "SMS", f"Error encolando notificaciones SMS: {e}", advertencia=True)
 
 
 def _filtrar_nuevas_fichadas(attendances, ciclo, nombre):
@@ -306,16 +412,47 @@ def _filtrar_nuevas_fichadas(attendances, ciclo, nombre):
 
 
 def _corregir_anio(attendances, ciclo, nombre):
-    anio_actual = datetime.now().year
+    """
+    Corrige fichadas con fecha futura por un reloj con el año desfasado
+    (RTC desincronizado): les pone el año actual, o el anterior si con el
+    actual siguen quedando en el futuro.
+
+    Solo se tocan las fichadas posteriores a "ahora" con un año mayor al
+    actual. Las de años anteriores NO se modifican: al leer en enero, las
+    fichadas de diciembre que siguen en el reloj son legitimas del año
+    anterior (antes se les pisaba el año y se insertaban duplicadas con
+    fecha futura).
+    """
+    ahora = datetime.now()
     corregidas = 0
+    futuras = 0
     for a in attendances:
-        if a.timestamp.year != anio_actual:
-            a.timestamp = a.timestamp.replace(year=anio_actual)
+        ts = a.timestamp
+        if ts <= ahora:
+            continue
+        if ts.year > ahora.year:
+            nuevo = _con_anio(ts, ahora.year)
+            if nuevo > ahora:
+                nuevo = _con_anio(ts, ahora.year - 1)
+            a.timestamp = nuevo
             corregidas += 1
+        else:
+            futuras += 1
     if corregidas:
         _log(ciclo, nombre, "Corrección año",
-             f"Corregido año en {corregidas} fichadas → {anio_actual}", advertencia=True)
+             f"Corregido el año en {corregidas} fichadas con fecha futura", advertencia=True)
+    if futuras:
+        _log(ciclo, nombre, "Corrección año",
+             f"{futuras} fichadas con hora posterior a la del servidor (reloj adelantado), "
+             "se insertan sin cambios", advertencia=True)
     return attendances
+
+
+def _con_anio(ts, anio):
+    try:
+        return ts.replace(year=anio)
+    except ValueError:  # 29/02 en un año no bisiesto
+        return ts.replace(year=anio, day=28)
 
 
 def _procesar_reloj(reloj_obj, ciclo):
@@ -372,7 +509,8 @@ def _procesar_reloj(reloj_obj, ciclo):
             if nuevas:
                 filepath = _guardar_fichadas(nuevas, idadm, ip, nombre, usuarios)
                 _log(ciclo, nombre, "Guardando", f"Fichadas guardadas en: {filepath}")
-                _insertar_fichadas(nuevas, idadm, ip, ciclo, nombre)
+                _insertar_fichadas(nuevas, idadm, ip, ciclo, nombre,
+                                   notificar_sms=reloj_obj.notificar_sms)
                 fichadas_count = len(nuevas)
             else:
                 _log(ciclo, nombre, "Guardando",
