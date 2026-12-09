@@ -644,11 +644,10 @@ async function renderSms() {
     }).catch(() => {});
   }
 
-  // RRHH solo gestiona agentes; el historial de envios y los relojes son de administrador
+  // RRHH gestiona agentes y relojes; el historial de envios es solo de administrador
   const admin = esAdmin();
-  if (!admin) smsTab = 'agentes';
+  if (!admin && _SMS_HISTORIAL.includes(smsTab)) smsTab = 'agentes';
   document.querySelectorAll('[data-sms-historial]').forEach(b => { b.style.display = admin ? '' : 'none'; });
-  document.getElementById('sms-tab-relojes').style.display = admin ? '' : 'none';
 
   for (const tab of [..._SMS_HISTORIAL, 'agentes', 'relojes']) {
     document.getElementById('sms-tab-' + tab).className = 'btn btn-sm ' + (smsTab === tab ? 'btn-primary' : 'btn-ghost');

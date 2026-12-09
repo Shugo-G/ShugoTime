@@ -75,8 +75,9 @@ class RelojViewSet(viewsets.ModelViewSet):
     queryset = Reloj.objects.all()
     serializer_class = RelojSerializer
 
-    # RRHH puede consultar relojes y leer sus registros; el resto es de administrador
-    _ACCIONES_RRHH = {"list", "retrieve", "registros"}
+    # RRHH puede consultar relojes, leer sus registros y habilitar/deshabilitar
+    # sus notificaciones SMS; el resto es de administrador
+    _ACCIONES_RRHH = {"list", "retrieve", "registros", "notificar_sms"}
 
     def get_permissions(self):
         if self.action in self._ACCIONES_RRHH:
