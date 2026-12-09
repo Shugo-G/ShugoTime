@@ -147,7 +147,7 @@ def _notificar_fichadas(notif_data, ciclo, nombre_reloj):
             options=db_conf.get("options", ""),
         )
         with conn.cursor() as cur:
-            cur.execute("SELECT idper, celular FROM persons_data WHERE notif_cel = true AND celular IS NOT NULL AND celular <> ''")
+            cur.execute("SELECT idper, telefonos FROM persons_data WHERE notif_cel = true AND telefonos IS NOT NULL AND telefonos <> ''")
             rows = cur.fetchall()
         conn.close()
     except Exception as e:
@@ -202,91 +202,28 @@ def _notificar_fichadas(notif_data, ciclo, nombre_reloj):
     _log(ciclo, nombre_reloj, "WhatsApp", f"Resultado: {enviados} enviados, {errores} errores")
 
 
-# Area de telefono a usar cuando el numero cargado no trae codigo de area
-# (la gran mayoria del personal es de Ushuaia).
-_DEFAULT_AREA_CODE = "2901"
-
-_SEPARADORES_MULTIPLES = re.compile(r"[/,;\n]|\by\b|\bo\b", re.IGNORECASE)
-_NO_DIGITO = re.compile(r"\D")
-_GRUPOS = re.compile(r"[\s\-\(\)\.]+")
+# Celular argentino en formato E.164: +54 9 + codigo de area + numero (10 digitos).
+_CELULAR_E164 = re.compile(r"^\+549\d{10}$")
+_SEPARADORES_VISUALES = re.compile(r"[\s\-\(\)\.]")
 
 
 def normalizar_telefono(raw):
     """
-    Normaliza un numero de celular argentino (cargado en persons_data.celular
-    con formatos muy inconsistentes) a E.164 (+549...) para httpSMS.
+    Devuelve el celular cargado en persons_data.telefonos listo para httpSMS,
+    o None si no tiene el formato esperado.
 
-    Si la celda tiene mas de un numero (separados por '/', ',', ';', etc.)
-    se queda solo con el primero.
-
-    Devuelve el numero normalizado, o None si no se puede interpretar con
-    confianza (en ese caso se omite la notificacion en vez de arriesgar un
-    numero mal armado).
+    El campo se carga con formato E.164 (+549 + codigo de area + numero,
+    ej. +5492901123456). Solo se toleran espacios, guiones, parentesis y
+    puntos como separadores visuales. Cualquier otro valor (fijos, numeros
+    sin +549, varios numeros en la misma celda, texto) se considera no
+    valido: no se intenta adivinar el numero para no mandar SMS a quien no
+    corresponde.
     """
     if not raw:
         return None
-    raw = str(raw).strip()
-    if not raw:
-        return None
-
-    primero = _SEPARADORES_MULTIPLES.split(raw)[0].strip()
-    if not primero:
-        return None
-
-    # Ya viene en formato internacional: "+54 9 2901 60-4590"
-    if primero.startswith("+54"):
-        resto = _NO_DIGITO.sub("", primero)[2:]
-        if not resto:
-            return None
-        if not resto.startswith("9"):
-            resto = "9" + resto
-        return f"+54{resto}"
-
-    # Grupos separados por espacios/guiones/parentesis/puntos: permiten
-    # distinguir codigo de area de numero local cuando el formato original
-    # ya los separa (ej "351-2515481", "(2901) 15 - 491354.", "15-506795").
-    grupos = [g for g in _GRUPOS.split(primero) if g]
-    grupos_digitos = [_NO_DIGITO.sub("", g) for g in grupos]
-    grupos_digitos = [g for g in grupos_digitos if g]
-
-    area = local = None
-
-    if len(grupos_digitos) >= 2:
-        primer_grupo = grupos_digitos[0]
-        if primer_grupo.startswith("0") and len(primer_grupo) > 1:
-            primer_grupo = primer_grupo[1:]
-
-        if primer_grupo == "15":
-            # marca de celular sin codigo de area explicito
-            area = _DEFAULT_AREA_CODE
-            local = "".join(grupos_digitos[1:])
-        elif grupos_digitos[1] == "15":
-            # codigo de area + marca de celular + numero local
-            area = primer_grupo
-            local = "".join(grupos_digitos[2:])
-        elif len(primer_grupo) in (2, 3, 4) and len("".join(grupos_digitos[1:])) in (6, 7, 8):
-            area = primer_grupo
-            local = "".join(grupos_digitos[1:])
-
-    if area and local:
-        return f"+549{area}{local}"
-
-    # Un unico bloque de digitos, sin separadores utiles
-    digitos = _NO_DIGITO.sub("", primero)
-    if not digitos:
-        return None
-
-    if digitos.startswith("15") and len(digitos) in (8, 9):
-        return f"+549{_DEFAULT_AREA_CODE}{digitos[2:]}"
-
-    if digitos.startswith(_DEFAULT_AREA_CODE) and len(digitos) == 10:
-        return f"+549{digitos}"
-
-    if len(digitos) in (6, 7):
-        return f"+549{_DEFAULT_AREA_CODE}{digitos}"
-
-    # Codigo de area de otra provincia sin separadores (ej "2644867351"):
-    # no hay forma confiable de saber donde corta sin un mal formato -> se omite.
+    numero = _SEPARADORES_VISUALES.sub("", str(raw).strip())
+    if _CELULAR_E164.match(numero):
+        return numero
     return None
 
 

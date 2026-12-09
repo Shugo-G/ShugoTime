@@ -84,7 +84,7 @@ def _datos_agentes(idpers):
         with pg, pg.cursor() as cur:
             # Si un legajo tiene mas de una fila en persons_data, la mas reciente
             cur.execute(
-                "SELECT DISTINCT ON (TRIM(pd.idper)) pd.idper, pd.notif_cel, pd.celular, "
+                "SELECT DISTINCT ON (TRIM(pd.idper)) pd.idper, pd.notif_cel, pd.telefonos, "
                 "TRIM(COALESCE(p.nombre,'') || ' ' || COALESCE(p.apellido,'')) "
                 "FROM public.persons_data pd "
                 "LEFT JOIN public.persons p ON p.idper = pd.idper "
@@ -161,11 +161,11 @@ def _procesar():
                     "Notificaciones por SMS desactivadas para este agente (notif_cel)")
             continue
         if not info["celular"]:
-            _cerrar(n, NotificacionSms.ESTADO_ERROR, "El agente no tiene celular cargado en persons_data")
+            _cerrar(n, NotificacionSms.ESTADO_ERROR, "El agente no tiene celular cargado (persons_data.telefonos)")
             continue
         to = normalizar_telefono(info["celular"])
         if not to:
-            _cerrar(n, NotificacionSms.ESTADO_ERROR, f"Teléfono no interpretable: {info['celular']!r}")
+            _cerrar(n, NotificacionSms.ESTADO_ERROR, f"Teléfono sin formato +549XXXXXXXXXX: {info['celular']!r}")
             continue
 
         n.telefono = to

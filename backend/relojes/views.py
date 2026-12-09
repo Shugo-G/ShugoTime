@@ -328,7 +328,7 @@ class AgentesSmsView(viewsets.ViewSet):
     _SQL = """
         SELECT DISTINCT ON (p.idper)
                p.idper, TRIM(p.nombre), TRIM(p.apellido),
-               pd.idper IS NOT NULL, pd.celular, COALESCE(pd.notif_cel, false)
+               pd.idper IS NOT NULL, pd.telefonos, COALESCE(pd.notif_cel, false)
         FROM public.persons p
         LEFT JOIN public.persons_data pd ON pd.idper = p.idper
         WHERE p.statusper = 0 {extra}

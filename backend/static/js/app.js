@@ -792,7 +792,7 @@ function filtrarSmsAgentes() {
     let enviaA;
     if (!a.tiene_datos)               enviaA = '<span class="badge badge-pendiente">Sin datos personales</span>';
     else if (!a.celular)              enviaA = '<span class="badge badge-error">Sin celular</span>';
-    else if (!a.celular_normalizado)  enviaA = `<span class="badge badge-error" title="Cargado: ${escHtml(a.celular)}">Celular no válido</span>`;
+    else if (!a.celular_normalizado)  enviaA = `<span class="badge badge-error" title="Cargado: ${escHtml(a.celular)} — formato esperado: +549XXXXXXXXXX">Celular no válido</span>`;
     else                              enviaA = escHtml(a.celular_normalizado);
 
     const titulo = a.tiene_datos ? '' : 'title="El agente no tiene fila en persons_data; cargar sus datos en el sistema de personal"';
