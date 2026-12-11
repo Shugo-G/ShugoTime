@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Cola persistente de notificaciones SMS (httpSMS) por fichada.
+Cola persistente de notificaciones SMS por fichada.
+
+El envio lo hace el proveedor de settings.SMS_PROVEEDOR: "smsgate" (celular
+de la red con SMS Gateway for Android) o "httpsms".
 
 1. El ciclo de lectura, al insertar fichadas nuevas, llama a `encolar()`:
    crea una NotificacionSms "pendiente" por fichada, sin llamadas externas
@@ -9,13 +12,15 @@ Cola persistente de notificaciones SMS (httpSMS) por fichada.
    cada SMS_COLA_INTERVALO_SEG segundos, y tambien apenas termina de encolarse
    un lote (`disparar()`). Resuelve el celular de cada agente en persons_data
    y envia el SMS, dejando el resultado en la misma fila:
-     - enviado  -> httpSMS acepto el mensaje (queda mensaje_id)
+     - enviado  -> el proveedor acepto el mensaje (queda mensaje_id)
      - omitido  -> no correspondia enviar (sin persons_data, notif_cel off)
      - error    -> correspondia enviar pero no se pudo (sin celular, celular
                    no interpretable, rechazo de la API, reintentos agotados)
-   Si falla la base de personal o falta la configuracion de httpSMS, la fila
-   sigue "pendiente" sin limite y se envia cuando se resuelva. Los errores de
-   red / 5xx se reintentan hasta SMS_MAX_INTENTOS. Como las pendientes viven
+   Si falla la base de personal, falta la configuracion del proveedor, este
+   rechaza las credenciales o no responde (celular SMSGate sin conexion), la
+   fila sigue "pendiente" sin limite (sin consumir intentos) y se envia
+   cuando se resuelva. Los errores
+   5xx se reintentan hasta SMS_MAX_INTENTOS. Como las pendientes viven
    en la base, sobreviven a un reinicio del contenedor.
 
    No hay limite de antiguedad: las fichadas de un reloj que estuvo un tiempo
@@ -30,6 +35,7 @@ from django.utils import timezone
 
 from .db import conectar_personal
 from .httpsms_client import HttpSMS, HttpSMSError
+from .smsgate_client import SmsGate, SmsGateError
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +112,69 @@ def _datos_agentes(idpers):
     return info
 
 
+class _ErrorEnvio(Exception):
+    """Error de envio normalizado entre proveedores."""
+
+    def __init__(self, mensaje, tipo):
+        super().__init__(mensaje)
+        # "detener"     -> credenciales rechazadas o proveedor inalcanzable: se
+        #                  corta el lote y todo queda pendiente sin gastar intentos
+        # "definitivo"  -> el proveedor rechazo este mensaje
+        # "transitorio" -> se reintenta hasta SMS_MAX_INTENTOS
+        self.tipo = tipo
+
+
+def _crear_enviador():
+    """
+    Devuelve (enviar, None) con enviar(to, texto, mensaje_id) -> id del proveedor,
+    o (None, motivo) si falta configuracion.
+    """
+    proveedor = settings.SMS_PROVEEDOR
+    if proveedor == "smsgate":
+        if not (settings.SMSGATE_URL and settings.SMSGATE_USUARIO and settings.SMSGATE_PASSWORD):
+            return None, "SMSGATE_URL/SMSGATE_USUARIO/SMSGATE_PASSWORD no configurados"
+        cliente = SmsGate(settings.SMSGATE_URL, settings.SMSGATE_USUARIO, settings.SMSGATE_PASSWORD)
+
+        def enviar(to, texto, mensaje_id):
+            try:
+                return str(cliente.send(to, texto, mensaje_id).get("id") or mensaje_id)
+            except SmsGateError as e:
+                if e.es_configuracion or e.sin_conexion:
+                    tipo = "detener"
+                elif e.es_definitivo:
+                    tipo = "definitivo"
+                else:
+                    tipo = "transitorio"
+                raise _ErrorEnvio(str(e), tipo) from e
+        return enviar, None
+
+    if proveedor == "httpsms":
+        if not (settings.HTTPSMS_API_KEY and settings.HTTPSMS_FROM):
+            return None, "HTTPSMS_API_KEY/HTTPSMS_FROM no configurados"
+        # Un solo intento por vuelta: si falla por red/5xx se reintenta en la proxima
+        cliente = HttpSMS(api_key=settings.HTTPSMS_API_KEY, sender=settings.HTTPSMS_FROM, retries=1)
+
+        def enviar(to, texto, mensaje_id):
+            try:
+                return str(cliente.send(to, texto, request_id=mensaje_id).get("id") or "")
+            except HttpSMSError as e:
+                if e.status_code in (401, 403):
+                    tipo = "detener"
+                elif e.status_code is not None and 400 <= e.status_code < 500:
+                    tipo = "definitivo"
+                else:
+                    tipo = "transitorio"
+                raise _ErrorEnvio(str(e), tipo) from e
+        return enviar, None
+
+    return None, f"SMS_PROVEEDOR desconocido: {proveedor!r} (usar smsgate o httpsms)"
+
+
+def _id_mensaje(n):
+    """Id estable por notificacion (max 36 caracteres): igual en cada reintento."""
+    return f"shugotime-{n.id}-{int(n.timestamp.timestamp())}"
+
+
 def procesar_pendientes():
     """Envia las notificaciones pendientes. Devuelve la cantidad procesada."""
     if not _lock.acquire(blocking=False):
@@ -131,12 +200,11 @@ def _procesar():
     if not pendientes:
         return 0
 
-    api_key = settings.HTTPSMS_API_KEY
-    remitente = settings.HTTPSMS_FROM
-    if not api_key or not remitente:
+    enviar, falta_config = _crear_enviador()
+    if falta_config:
         # Quedan pendientes: se envian cuando se corrija la configuracion
-        logger.warning("HTTPSMS_API_KEY/HTTPSMS_FROM no configurados: %d SMS pendientes", len(vigentes))
-        _marcar_reintento(vigentes, "HTTPSMS_API_KEY/HTTPSMS_FROM no configurados")
+        logger.warning("%s: %d SMS pendientes", falta_config, len(vigentes))
+        _marcar_reintento(vigentes, falta_config)
         return len(pendientes)
 
     try:
@@ -146,11 +214,9 @@ def _procesar():
         _marcar_reintento(vigentes, f"Error consultando persons_data: {e}")
         return len(pendientes)
 
-    # Un solo intento por vuelta: si falla por red/5xx se reintenta en la proxima
-    cliente = HttpSMS(api_key=api_key, sender=remitente, retries=1)
     max_intentos = settings.SMS_MAX_INTENTOS
 
-    for n in vigentes:
+    for i, n in enumerate(vigentes):
         info = info_por_idper.get(n.idper)
         if info is None:
             _cerrar(n, NotificacionSms.ESTADO_OMITIDO, "El legajo no tiene registro en persons_data")
@@ -171,28 +237,35 @@ def _procesar():
         n.telefono = to
         hora = timezone.localtime(n.fichada_hora).strftime("%d/%m/%Y %H:%M:%S") if n.fichada_hora else "—"
         n.mensaje = f"DPOSS: fichada registrada. Tipo: {n.tipo_fichada}. Hora: {hora}."
-        n.intentos += 1
         try:
-            # request_id = id de la fila: si se reintenta, httpSMS puede reconocer el duplicado
-            data = cliente.send(to, n.mensaje, request_id=f"shugotime-sms-{n.id}")
-        except HttpSMSError as e:
-            definitivo = e.status_code is not None and 400 <= e.status_code < 500
-            if definitivo or n.intentos >= max_intentos:
+            mensaje_id = enviar(to, n.mensaje, _id_mensaje(n))
+        except _ErrorEnvio as e:
+            if e.tipo == "detener":
+                # No es culpa del mensaje (credenciales o celular inalcanzable):
+                # esta y las siguientes quedan pendientes sin consumir intentos.
+                logger.warning("Cola SMS: envio frenado, %d quedan pendientes: %s", len(vigentes) - i, e)
+                n.save(update_fields=["nombre", "telefono", "mensaje"])
+                _marcar_reintento(vigentes[i:], str(e))
+                break
+            n.intentos += 1
+            if e.tipo == "definitivo" or n.intentos >= max_intentos:
                 _cerrar(n, NotificacionSms.ESTADO_ERROR,
-                        str(e) if definitivo else f"Reintentos agotados ({n.intentos}): {e}")
+                        str(e) if e.tipo == "definitivo" else f"Reintentos agotados ({n.intentos}): {e}")
             else:
                 n.detalle = str(e)
                 n.save(update_fields=["nombre", "telefono", "mensaje", "intentos", "detalle"])
             continue
         except Exception as e:
-            n.detalle = str(e)
+            n.intentos += 1
             if n.intentos >= max_intentos:
                 _cerrar(n, NotificacionSms.ESTADO_ERROR, f"Reintentos agotados ({n.intentos}): {e}")
             else:
+                n.detalle = str(e)
                 n.save(update_fields=["nombre", "telefono", "mensaje", "intentos", "detalle"])
             continue
 
-        n.mensaje_id = str(data.get("id") or "")
+        n.intentos += 1
+        n.mensaje_id = mensaje_id
         _cerrar(n, NotificacionSms.ESTADO_ENVIADO, f"id={n.mensaje_id}")
 
     return len(pendientes)

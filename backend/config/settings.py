@@ -147,10 +147,20 @@ AUTHENTICATION_BACKENDS = [
 WASAPI_API_KEY = os.environ.get("WASAPI_API_KEY", "")
 WASAPI_FROM_ID = os.environ.get("WASAPI_FROM_ID", "")  # ID de línea; si vacío se auto-descubre
 
-# httpSMS (notificaciones SMS al registrar fichadas)
+# Proveedor de SMS para las notificaciones por fichada: "smsgate" (celular de
+# la red con SMS Gateway for Android en modo Local server) o "httpsms".
+SMS_PROVEEDOR = os.environ.get("SMS_PROVEEDOR", "smsgate").strip().lower()
+
+# SMSGate (https://sms-gate.app): direccion, usuario y contrasena que muestra la
+# app en la tarjeta "Local server".
+SMSGATE_URL = os.environ.get("SMSGATE_URL", "")          # ej. http://192.168.85.138:8080
+SMSGATE_USUARIO = os.environ.get("SMSGATE_USUARIO", "")
+SMSGATE_PASSWORD = os.environ.get("SMSGATE_PASSWORD", "")
+
+# httpSMS (https://httpsms.com) -- limite de 200 SMS por mes en el plan usado
 HTTPSMS_API_KEY = os.environ.get("HTTPSMS_API_KEY", "")
 HTTPSMS_FROM = os.environ.get("HTTPSMS_FROM", "")
 
 # Cola de SMS (relojes/sms_cola.py)
 SMS_COLA_INTERVALO_SEG = int(os.environ.get("SMS_COLA_INTERVALO_SEG", "30"))     # cada cuanto se procesa
-SMS_MAX_INTENTOS = int(os.environ.get("SMS_MAX_INTENTOS", "5"))                  # ante errores de red / 5xx
+SMS_MAX_INTENTOS = int(os.environ.get("SMS_MAX_INTENTOS", "5"))                  # ante errores 5xx (sin conexion no consume intentos)
